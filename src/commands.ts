@@ -204,13 +204,31 @@ export function acceptHunk(
 
   const originalNewStart = hunk.newStart;
 
-  const currentLines = doc.getText().split('\n');
+  const currentText = doc.getText();
+  const currentLines = currentText.split('\n');
   const baselineLines = baselineStr.split('\n');
-  const newBaseline = [
+  let newBaseline = [
     ...baselineLines.slice(0, hunk.oldStart - 1),
     ...currentLines.slice(hunk.newStart - 1, hunk.newStart - 1 + hunk.newLines),
     ...baselineLines.slice(hunk.oldStart - 1 + hunk.oldLines),
   ].join('\n');
+
+  // diffLines reports a missing or extra final newline as a last-line hunk
+  // whose text is unchanged. split/join drops that newline, so Accept no-ops.
+  // doc.lineCount counts the trailing newline as an extra empty line, so compare
+  // against the last content line instead.
+  const contentLineCount = currentText.length === 0
+    ? 1
+    : currentText.endsWith('\n')
+      ? currentText.split('\n').length - 1
+      : currentText.split('\n').length;
+  if (hunk.newStart - 1 + hunk.newLines >= contentLineCount) {
+    if (currentText.endsWith('\n')) {
+      if (!newBaseline.endsWith('\n')) newBaseline += '\n';
+    } else if (newBaseline.endsWith('\n')) {
+      newBaseline = newBaseline.slice(0, -1);
+    }
+  }
 
   const remainingHunks = computeHunks(newBaseline, doc.getText());
   log(`acceptHunk(${basename}): remainingHunks=${remainingHunks.length}`);
