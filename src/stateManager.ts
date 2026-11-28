@@ -33,6 +33,13 @@ export class StateManager {
   // Serial queue: git ops run one at a time; flush() awaits the tail
   private gitQueue: Promise<void> = Promise.resolve();
 
+  // The last Discard that took each file out of review through an undoable
+  // editor edit: the baseline the file was restored to, and the document
+  // text right before the Discard. Lets the watcher put the file back into
+  // review when the user undoes that Discard in the editor. Any baseline
+  // write for the file invalidates its entry (see forgetDiscard).
+  private recentDiscards: Map<string, { baseline: string | null; preDiscardText: string }> = new Map();
+
   // Optional callback invoked when a git failure causes an in-memory rollback
   // (e.g. exitReviewing snapshot fails and reviewing state is restored).
   // Set by the extension to trigger UI refresh after unexpected state restoration.
@@ -282,6 +289,14 @@ export class StateManager {
     return this.state.get(normalizePath(filePath));
   }
 
+  /**
+   * Called before queueing any baseline write for a file: the baseline is
+   * changing, so undoing an earlier Discard no longer maps back onto it.
+   */
+  private forgetDiscard(filePath: string): void {
+    this.recentDiscards.delete(filePath);
+  }
+
   setFile(filePath: string, state: FileState, skipSnapshot?: boolean): void {
     filePath = normalizePath(filePath);
     // Clone old state so callers mutating the FileState object don't corrupt the rollback snapshot
@@ -290,6 +305,7 @@ export class StateManager {
     if (!skipSnapshot && this._git && state.baseline !== null) {
       const g = this._git;
       const baseline = state.baseline;
+      this.forgetDiscard(filePath);
       this.gitQueue = this.gitQueue.then(() => g.snapshot(filePath, baseline)).catch(err => {
         log(`git queue error (setFile rollback): ${err}`);
         // Only rollback if this exact state object is still current (no newer operation has updated it)
@@ -310,6 +326,7 @@ export class StateManager {
     // If oldState is undefined (idle file, not in map) or has a real baseline, queue the removal.
     if (this._git && !(oldState !== undefined && oldState.baseline === null)) {
       const g = this._git;
+      this.forgetDiscard(filePath);
       this.gitQueue = this.gitQueue.then(() => g.removeFile(filePath)).catch(err => {
         log(`git queue error (removeFile rollback): ${err}`);
         // Only rollback if no newer operation has re-added the entry
@@ -365,12 +382,26 @@ export class StateManager {
   snapshotFile(filePath: string, content: string): void {
     if (this._git) {
       const g = this._git;
+      this.forgetDiscard(normalizePath(filePath));
       this.gitQueue = this.gitQueue.then(() => g.snapshot(filePath, content)).catch(err => { log(`git queue error: ${err}`); });
     }
   }
 
   getAllFiles(): ReadonlyMap<string, FileState> {
     return this.state;
+  }
+
+  /**
+   * Record that a Discard took `filePath` out of review through an undoable
+   * editor edit. Call after the state change (exitReviewing/removeFile), since
+   * a queued baseline write would otherwise clear the record again.
+   */
+  rememberDiscard(filePath: string, baseline: string | null, preDiscardText: string): void {
+    this.recentDiscards.set(normalizePath(filePath), { baseline, preDiscardText });
+  }
+
+  getRecentDiscard(filePath: string): { baseline: string | null; preDiscardText: string } | undefined {
+    return this.recentDiscards.get(normalizePath(filePath));
   }
 
   isReviewing(filePath: string): boolean {
@@ -391,6 +422,7 @@ export class StateManager {
       if (this._git) {
         const g = this._git;
         const baseline = newBaseline;
+        this.forgetDiscard(filePath);
         this.gitQueue = this.gitQueue.then(() => g.snapshot(filePath, baseline)).catch(err => {
           log(`git queue error (exitReviewing rollback): ${err}`);
           // Restore reviewing state so the user can retry rather than silently getting a stale baseline
@@ -424,6 +456,7 @@ export class StateManager {
       this._showInlineDecorations = merged.showInlineDecorations;
     } else {
       this.state.clear();
+      this.recentDiscards.clear();
       this._git?.destroyGit();
       this._git = undefined;
     }
@@ -642,8 +675,10 @@ export class StateManager {
     const reviewingCount = Array.from(this.state.values()).filter(s => s.status === 'reviewing').length;
     log(`clearHunksOnBranchSwitch: clearing ${reviewingCount} reviewing file(s), re-syncing all baselines`);
 
-    // Clear all in-memory state — fresh start
+    // Clear all in-memory state — fresh start. Every baseline is re-synced
+    // below, so earlier Discards can no longer be undone into review.
     this.state.clear();
+    this.recentDiscards.clear();
 
     // Collect all current workspace files (respecting ignore rules)
     const collect = async (dir: string): Promise<string[]> => {
@@ -705,6 +740,7 @@ export class StateManager {
     this._useDiffEditor = false;
     this._showInlineDecorations = true;
     this.state.clear();
+    this.recentDiscards.clear();
     this._git = undefined;
     this.gitQueue = Promise.resolve();
   }
