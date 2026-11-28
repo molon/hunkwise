@@ -449,5 +449,37 @@ describe('HunkwiseGit', () => {
       assert.ok(fs.existsSync(path.join(hDir, 'settings.json')));
       fs.rmSync(dir2, { recursive: true, force: true });
     });
+
+    it('a destroyed instance never writes into a repo re-created at the same path', async () => {
+      // Disable destroys the git dir while writes from before it may still be
+      // queued; a later Enable re-creates the repo at the same path with a new
+      // instance. A late write from the old instance must not land there.
+      const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'hunkwise-destroy3-'));
+      const hDir = path.join(dir2, '.vscode', 'hunkwise');
+      const file = path.join(dir2, 'persist.txt');
+      const gone = path.join(dir2, 'gone.txt');
+
+      const oldGit = new HunkwiseGit(hDir, dir2);
+      await oldGit.initGit();
+      await oldGit.snapshot(gone, 'old\n');
+      oldGit.destroyGit();
+
+      const newGit = new HunkwiseGit(hDir, dir2);
+      await newGit.snapshotBatch([
+        { filePath: file, content: 'fresh\n' },
+        { filePath: gone, content: 'kept\n' },
+      ]);
+
+      // Late writes from the destroyed instance
+      await oldGit.snapshot(file, 'stale\n');
+      await oldGit.snapshotBatch([{ filePath: file, content: 'stale\n' }]);
+      await oldGit.removeFile(gone);
+      await oldGit.removeFileBatch([gone]);
+      await oldGit.renameFile(file, path.join(dir2, 'renamed.txt'));
+
+      assert.equal(await newGit.getBaseline(file), 'fresh\n');
+      assert.equal(await newGit.getBaseline(gone), 'kept\n');
+      fs.rmSync(dir2, { recursive: true, force: true });
+    });
   });
 });

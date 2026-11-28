@@ -68,6 +68,12 @@ export class HunkwiseGit {
   }
 
   private async git(args: string[]): Promise<string> {
+    // After destroyGit (Disable) this instance must never write again: a write
+    // still queued from before Disable (StateManager.gitQueue) would otherwise
+    // land in the repo that a later Enable creates at the same path and
+    // overwrite its fresh baselines.
+    const isWrite = args.includes('update-index') || args.includes('commit');
+    if (isWrite && this.destroyed) return '';
     const { stdout } = await execFileAsync('git', ['-c', 'core.quotepath=false', ...args], {
       cwd: this.workTree,
       env: this.env,
@@ -185,6 +191,7 @@ export class HunkwiseGit {
    */
   async snapshot(filePath: string, content: string): Promise<void> {
     await this.initGit();
+    if (this.destroyed) return; // see git(): no writes after destroyGit
     const rel = normalizePath(path.relative(this.workTree, filePath));
     try {
       const hash = await new Promise<string>((resolve, reject) => {
@@ -210,6 +217,7 @@ export class HunkwiseGit {
    */
   async renameFile(oldFilePath: string, newFilePath: string): Promise<void> {
     await this.initGit();
+    if (this.destroyed) return; // see git(): no writes after destroyGit
     const oldRel = normalizePath(path.relative(this.workTree, oldFilePath));
     const newRel = normalizePath(path.relative(this.workTree, newFilePath));
     try {
@@ -255,6 +263,7 @@ export class HunkwiseGit {
    */
   async removeFile(filePath: string): Promise<void> {
     await this.initGit();
+    if (this.destroyed) return; // see git(): no writes after destroyGit
     const rel = normalizePath(path.relative(this.workTree, filePath));
     try {
       const lsOut = await this.git(['ls-files', '--stage', '--', rel]);
@@ -274,6 +283,7 @@ export class HunkwiseGit {
   async snapshotBatch(files: { filePath: string; content: string }[]): Promise<void> {
     if (files.length === 0) return;
     await this.initGit();
+    if (this.destroyed) return; // see git(): no writes after destroyGit
     try {
       // Hash all blobs in parallel, then stage all at once and commit once
       const entries = await Promise.all(
@@ -309,6 +319,7 @@ export class HunkwiseGit {
   async removeFileBatch(filePaths: string[]): Promise<void> {
     if (filePaths.length === 0) return;
     await this.initGit();
+    if (this.destroyed) return; // see git(): no writes after destroyGit
     try {
       const rels = filePaths.map(fp => normalizePath(path.relative(this.workTree, fp)));
       // Chunk to avoid exceeding OS argument length limits (~250KB on macOS)
