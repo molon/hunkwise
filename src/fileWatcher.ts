@@ -465,7 +465,12 @@ export class FileWatcher {
     if (this.selfEditFiles.has(filePath)) return;
 
     const fileState = this.stateManager.getFile(filePath);
-    if (fileState?.status !== 'reviewing') return;
+    if (fileState?.status !== 'reviewing') {
+      if (e.reason === vscode.TextDocumentChangeReason.Undo) {
+        this.restoreReviewOnDiscardUndo(filePath, e.document.getText());
+      }
+      return;
+    }
 
     // Already has diff — recompute hunks against baseline
     const existing = this.debounceTimers.get(filePath);
@@ -477,6 +482,26 @@ export class FileWatcher {
       this.recomputeHunks(filePath, latestState.baseline, e.document.getText());
     }, 50);
     this.debounceTimers.set(filePath, timer);
+  }
+
+  /**
+   * An editor undo just changed a file that is not under review. If it
+   * restored exactly the text from before the Discard that took the file out
+   * of review, that Discard was undone: put the file back into review against
+   * the same baseline. Otherwise the change would stay unreviewed and the next
+   * save would look like the user's own edit and be adopted as the baseline.
+   *
+   * Matching the exact pre-Discard text keeps undo of the user's own typing
+   * out of review. The record is kept, so undo/redo/undo keeps working.
+   */
+  private restoreReviewOnDiscardUndo(filePath: string, text: string): void {
+    const discard = this.stateManager.getRecentDiscard(filePath);
+    if (!discard || text !== discard.preDiscardText) return;
+    log(`undo of discard: ${path.basename(filePath)} back to reviewing`);
+    // The baseline is already in hunkwise git (any later baseline write would
+    // have cleared the record), or null for a new file — no snapshot needed
+    this.stateManager.setFile(filePath, { status: 'reviewing', baseline: discard.baseline }, true);
+    this.onStateChanged();
   }
 
   private enterReviewing(filePath: string, baseline: string | null, current: string): void {

@@ -130,6 +130,8 @@ export async function discardFileByPath(
   const fileState = stateManager.getFile(filePath);
   if (!fileState) return;
 
+  // Set when the restore is an undoable editor edit (see rememberDiscard)
+  let preDiscardText: string | undefined;
   fileWatcher.markSelfEdit(filePath);
   try {
     if (fileState.baseline === null) {
@@ -141,6 +143,7 @@ export async function discardFileByPath(
       // Existed as empty file — restore to empty
       const uri = vscode.Uri.file(filePath);
       const doc = await vscode.workspace.openTextDocument(uri);
+      preDiscardText = doc.getText();
       const edit = new vscode.WorkspaceEdit();
       const fullRange = new vscode.Range(
         new vscode.Position(0, 0),
@@ -157,6 +160,7 @@ export async function discardFileByPath(
     } else {
       const uri = vscode.Uri.file(filePath);
       const doc = await vscode.workspace.openTextDocument(uri);
+      preDiscardText = doc.getText();
       const edit = new vscode.WorkspaceEdit();
       const fullRange = new vscode.Range(
         new vscode.Position(0, 0),
@@ -174,6 +178,9 @@ export async function discardFileByPath(
     stateManager.removeFile(filePath);
   } else {
     stateManager.exitReviewing(filePath);
+    if (preDiscardText !== undefined) {
+      stateManager.rememberDiscard(filePath, fileState.baseline, preDiscardText);
+    }
   }
   onStateChanged();
 }
@@ -280,6 +287,8 @@ export async function discardHunk(
 
   const replacement = originalLines.length > 0 ? originalLines.join('\n') + '\n' : '';
   log(`discardHunk(${basename}): replacing lines ${startPos.line}-${endPos.line} with ${originalLines.length} original lines`);
+  // Text an editor undo of this Discard returns to (see rememberDiscard)
+  const preDiscardText = doc.getText();
 
   fileWatcher.markSelfEdit(filePath);
   try {
@@ -305,6 +314,10 @@ export async function discardHunk(
       }
       log(`discardHunk(${basename}): no hunks left, exitReviewing`);
       stateManager.exitReviewing(filePath);
+      // The file is out of review now, so an editor undo of this Discard would
+      // otherwise bring the change back unreviewed, and saving it would adopt
+      // it as the baseline. Remember enough to put it back into review.
+      stateManager.rememberDiscard(filePath, fileState.baseline, preDiscardText);
     } else {
       revealNextHunk(filePath, remainingHunks, originalNewStart);
     }
